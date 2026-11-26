@@ -13,6 +13,7 @@ CFLAGS := -Os -ffreestanding -fno-builtin -fno-stack-protector \
           -Iinclude -MMD -MP
 ASFLAGS := -x assembler-with-cpp -Iinclude -m32 -mcpu=powerpc
 LDFLAGS := -nostdlib -static -Wl,-T,linker.ld -Wl,--gc-sections \
+           -Wl,-z,max-page-size=0x1000 -Wl,-z,common-page-size=0x1000 \
            -Wl,-Map,build/libernt-ofw.map
 
 SRC_C := $(wildcard source/*.c)
