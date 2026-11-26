@@ -40,6 +40,11 @@ static int is_console_out(const char *path) {
  * paths to OF device paths using the OF device tree. Here we support:
  * - explicit OF paths passed as "of:/..."
  * - multi(0)disk(0)rdisk(0)partition(n) via OF aliases like hd:, cd:, etc. */
+static int ofw_try_open_block(const char *path) {
+    ofw_ihandle_t ih = ofw_open(path);
+    return ih ? (int)(uintptr_t)ih : 0;
+}
+
 static int resolve_disk(const char *dev, char *of_path, size_t of_len, uint64_t *part_off, uint64_t *part_size) {
     *part_off = 0; *part_size = 0;
     if (!dev || !*dev) return -1;
@@ -50,11 +55,12 @@ static int resolve_disk(const char *dev, char *of_path, size_t of_len, uint64_t 
     int part = 0;
     const char *p = strstr(dev, "partition(");
     if (p) part = strtol_simple(p + 10);
+    (void)part;
 
     const char *alias = "hd";
     if (strstr(dev, "cdrom") || strstr(dev, "fdisk")) alias = "cd";
+    if (strstr(dev, "usb") || strstr(dev, "udisk")) alias = "ud";
     snprintf_simple(of_path, of_len, "%s:0", alias);
-    (void)part;
     return 0;
 }
 
@@ -63,12 +69,38 @@ static ARC_STATUS raw_open(const char *dev, arc_file_t *f) {
     uint64_t poff = 0, psz = 0;
     if (resolve_disk(dev, of_path, sizeof(of_path), &poff, &psz) < 0) return ArcNotFound;
 
-    /* Try opening OF device */
-    ofw_ihandle_t ih = ofw_open(of_path);
-    if (!ih) {
-        /* try common aliases */
-        ih = ofw_open("hd:0");
-        if (!ih) ih = ofw_open("cd:0");
+    /* Try requested path first, then common aliases including USB/CD on real Macs. */
+    const char *candidates[16];
+    int n = 0;
+    candidates[n++] = of_path;
+    candidates[n++] = "hd:0";
+    candidates[n++] = "cd:0";
+    candidates[n++] = "ud:0";
+    candidates[n++] = "ud:1";
+    candidates[n++] = "usb0/disk:0";
+    candidates[n++] = "usb0/disk@1:0";
+    candidates[n++] = "usb1/disk:0";
+    candidates[n++] = "hd:1";
+    candidates[n++] = "cd:1";
+
+    /* Also try OF boot-device from chosen. */
+    char bootdev[128] = {0};
+    ofw_phandle_t chosen = ofw_chosen();
+    if (chosen) {
+        int len = ofw_getprop(chosen, "bootpath", bootdev, sizeof(bootdev) - 1);
+        if (len <= 0) len = ofw_getprop(chosen, "boot-device", bootdev, sizeof(bootdev) - 1);
+        if (len > 0) { bootdev[len] = 0; candidates[n++] = bootdev; }
+    }
+
+    ofw_ihandle_t ih = 0;
+    for (int i = 0; i < n; i++) {
+        if (!candidates[i] || !candidates[i][0]) continue;
+        /* avoid duplicates */
+        int dup = 0;
+        for (int j = 0; j < i; j++) { if (strcmp(candidates[i], candidates[j]) == 0) { dup = 1; break; } }
+        if (dup) continue;
+        ih = (ofw_ihandle_t)(uintptr_t)ofw_try_open_block(candidates[i]);
+        if (ih) { strncpy(of_path, candidates[i], sizeof(of_path)-1); break; }
     }
     if (!ih) return ArcNotFound;
 
