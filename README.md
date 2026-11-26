@@ -24,11 +24,11 @@ This is a source-complete foundation/implementation scaffold with the core boot 
 
 LiberNT PowerPC currently describes an "Open Firmware loader" in its release notes. This project targets the ARC boot contract commonly used by PowerPC NT loaders:
 
-- Loader is a PowerPC PE/COFF image (e.g. `osloader.exe`, `setupldr.exe`, or LiberNT-provided loader).
-- Loader receives `(argc, argv, envp)` and uses `SYSTEM_BLOCK->FirmwareVector`.
+- LiberNT PowerPC boot applications are PowerPC PE/COFF OFW images (e.g. `bootmgr.exe`, `\reactos\system32\winload.exe`). `osloader.exe`/`rosload.exe` are not used by the PowerPC LiberNT boot flow.
+- LiberNTOFW loads the PE image and starts it with LiberNT's OFW application handoff (`OFW_APPLICATION_PARAMETERS*`, magic `OFAP`), then falls back to an ARC-style `(argc, argv, envp)` handoff if the OFW app returns.
 - Console-in can be satisfied by firmware keyboard services; this project provides USB HID keyboard input through that path.
 
-If LiberNT's PowerPC loader expects a different handoff, adapt `source/loader.c` and `source/main.c` to the exact entry ABI.
+If LiberNT's loader expects a different handoff, adapt `source/main.c` and `source/pe_loader.c`.
 
 ## Layout
 

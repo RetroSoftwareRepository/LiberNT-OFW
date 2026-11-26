@@ -34,7 +34,6 @@ int arc_parse_device_path(const char *path, char *dev_out, size_t dev_out_len,
     file_out[0] = 0;
 
     /* Split at first ')' that starts a file path: ...partition(1)\foo or )foo */
-    const char *p = path;
     const char *split = NULL;
     int paren = 0;
     for (const char *c = path; *c; c++) {

@@ -14,7 +14,9 @@ void boot_print_banner(void) {
 
 void boot_default_config(boot_config_t *cfg) {
     memset(cfg, 0, sizeof(*cfg));
-    strncpy(cfg->loader_path, "multi(0)disk(0)rdisk(0)partition(1)\\osloader.exe", sizeof(cfg->loader_path)-1);
+    /* LiberNT PowerPC uses bootmgr.exe (OFW application) / winload.exe as OS loader.
+     * osloader.exe/rosload.exe are not used by the PowerPC LiberNT boot flow. */
+    strncpy(cfg->loader_path, "multi(0)disk(0)rdisk(0)partition(1)\\bootmgr.exe", sizeof(cfg->loader_path)-1);
     strncpy(cfg->system_partition, "multi(0)disk(0)rdisk(0)partition(1)", sizeof(cfg->system_partition)-1);
     strncpy(cfg->os_load_partition, "multi(0)disk(0)rdisk(0)partition(1)", sizeof(cfg->os_load_partition)-1);
     strncpy(cfg->os_load_filename, "\\LiberNT", sizeof(cfg->os_load_filename)-1);
@@ -61,6 +63,53 @@ int boot_menu(boot_config_t *cfg) {
     }
 }
 
+/* LiberNT OFW application handoff structures (compatible with LiberNT bootloader/ofw.h). */
+#define OFW_APP_MAGIC   0x5050414FUL /* 'OFAP' */
+#define OFW_APP_VERSION 1
+#define PPC_STAGE0_MAGIC_VALUE 0x30475453UL
+
+typedef struct {
+    uint32_t Magic;
+    uint32_t Version;
+    uint32_t OfEntry;
+    uint32_t BeGate;
+    uint32_t Stage0Base;
+    uint32_t Stage0Size;
+    uint32_t ImageBase;
+    uint32_t ImageSize;
+    uint32_t InitrdBase;
+    uint32_t InitrdSize;
+    uint32_t MachineId;
+    uint32_t Reserved[5];
+} PPC_STAGE0_INFO_COMPAT;
+
+typedef struct { uint32_t Base; uint32_t Size; } OFW_ALLOC_COMPAT;
+typedef struct {
+    uint32_t AllocationCount;
+    OFW_ALLOC_COMPAT Allocations[1024];
+    void *Heap;
+} OFW_SHARED_STATE_COMPAT;
+
+typedef struct {
+    uint32_t Magic;
+    uint32_t Version;
+    PPC_STAGE0_INFO_COMPAT *Stage0;
+    OFW_SHARED_STATE_COMPAT *Shared;
+    void *ImageBase;
+    uint32_t ImageSize;
+    uint32_t BootDisk;
+    uint32_t BootPartition;
+    uint16_t *LoadOptions;
+    uint16_t ImagePath[260];
+} OFW_APP_PARAMS_COMPAT;
+
+static void ascii_to_wide(uint16_t *dst, size_t dst_chars, const char *src) {
+    size_t i = 0;
+    if (!dst || dst_chars == 0) return;
+    while (src && src[i] && i + 1 < dst_chars) { dst[i] = (uint8_t)src[i]; i++; }
+    dst[i] = 0;
+}
+
 int boot_load_and_start(const boot_config_t *cfg) {
     arc_set_environment("SYSTEMPARTITION", cfg->system_partition);
     arc_set_environment("OSLOADER", cfg->loader_path);
@@ -74,22 +123,53 @@ int boot_load_and_start(const boot_config_t *cfg) {
         return -1;
     }
 
-    /* Build argv/envp for NT loader */
+    /* Build LiberNT OFW application parameters. LiberNT PowerPC bootmgr.exe/winload.exe
+     * are OFW applications (entry OfwEntry) that expect OFW_APPLICATION_PARAMETERS*. */
+    static PPC_STAGE0_INFO_COMPAT stage0;
+    static OFW_SHARED_STATE_COMPAT shared;
+    static OFW_APP_PARAMS_COMPAT params;
+    static uint16_t wLoadOptions[256];
+    static uint16_t wImagePath[260];
+    memset(&stage0, 0, sizeof(stage0));
+    memset(&shared, 0, sizeof(shared));
+    memset(&params, 0, sizeof(params));
+    stage0.Magic = PPC_STAGE0_MAGIC_VALUE;
+    stage0.Version = 1;
+    stage0.OfEntry = (uint32_t)(uintptr_t)ofw_get_entry();
+
+    ascii_to_wide(wLoadOptions, 256, cfg->load_options);
+    ascii_to_wide(wImagePath, 260, cfg->loader_path);
+
+    params.Magic = OFW_APP_MAGIC;
+    params.Version = OFW_APP_VERSION;
+    params.Stage0 = &stage0;
+    params.Shared = &shared;
+    params.ImageBase = (void *)(uintptr_t)info.image_base;
+    params.ImageSize = info.image_size;
+    params.BootDisk = 0;
+    params.BootPartition = 1;
+    params.LoadOptions = wLoadOptions[0] ? wLoadOptions : NULL;
+    for (int i = 0; i < 260 && wImagePath[i]; i++) params.ImagePath[i] = wImagePath[i];
+
+    kprintf("Transferring control to loader at 0x%x...\n", info.entry_point);
+    __asm__ volatile("sync; isync" ::: "memory");
+
+    /* Call as LiberNT OFW application: void OfwEntry(PVOID Argument). */
+    void (*ofw_entry)(void *) = (void (*)(void *))(uintptr_t)info.entry_point;
+    ofw_entry(&params);
+
+    /* Fallback: if it returned, try ARC-style argc/argv/envp handoff. */
+    kprintf("OFW app returned; trying ARC-style handoff...\n");
     static char *argv[8];
     static char *envp[16];
     static char arg0[256], arg1[256], arg2[256], arg3[256], arg4[256];
     strncpy(arg0, cfg->loader_path, sizeof(arg0)-1);
-    /* NT loaders typically expect: osloader.exe osloadpartition=... osloadfilename=... osloadoptions=... */
     snprintf_simple_env(arg1, sizeof(arg1), "OSLOADPARTITION=%s", cfg->os_load_partition);
     snprintf_simple_env(arg2, sizeof(arg2), "OSLOADFILENAME=%s", cfg->os_load_filename);
     snprintf_simple_env(arg3, sizeof(arg3), "OSLOADOPTIONS=%s", cfg->load_options);
     snprintf_simple_env(arg4, sizeof(arg4), "SYSTEMPARTITION=%s", cfg->system_partition);
     argv[0]=arg0; argv[1]=arg1; argv[2]=arg2; argv[3]=arg3; argv[4]=arg4; argv[5]=NULL;
     envp[0]=arg1; envp[1]=arg2; envp[2]=arg3; envp[3]=arg4; envp[4]=NULL;
-
-    kprintf("Transferring control to loader at 0x%x...\n", info.entry_point);
-    __asm__ volatile("sync; isync" ::: "memory");
-
     pe_entry_t entry = (pe_entry_t)(uintptr_t)info.entry_point;
     entry(5, argv, envp);
     return 0;
